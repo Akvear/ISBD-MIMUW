@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use crate::metastore::Metastore;
-use crate::model::{CopyQuery, Problem, QueryDefinition, SelectQuery};
+use std::path::PathBuf;
+
+use crate::model::{CopyQuery, Problem, QueryDefinition, SelectQuery, TableId, TableSchema};
 
 /// Checks everything that can be checked without reading files.
 /// Collect all problems at once, like in `create_table`.
@@ -17,6 +19,83 @@ pub fn validate(definition: &QueryDefinition, metastore: &Metastore) -> Result<(
     } else {
         Err(problems)
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum Plan {
+    Copy(CopyPlan),
+    Select,
+}
+
+#[derive(Debug, Clone)]
+pub struct CopyPlan {
+    pub table_id: TableId,
+    /// Snapshot of the table schema at planning time.
+    pub schema: TableSchema,
+    /// `mapping[i]` = index of the table column that receives CSV column `i`.
+    pub mapping: Vec<usize>,
+    pub source: PathBuf,
+    pub has_header: bool,
+    /// Whether CSV rows may have more fields than `mapping.len()` (the extra ones,
+    /// at the end of the row, are skipped).
+    pub allow_extra_fields: bool,
+    pub file_name: String,
+    pub file_path: PathBuf,
+}
+
+/// Builds the plan. Called by the executor in the PLANNING phase.
+///
+/// Validation is repeated here on purpose: between `POST /query` and planning
+/// something might have changed in the metadata.
+pub fn plan(definition: &QueryDefinition, metastore: &Metastore) -> Result<Plan, Vec<Problem>> {
+    match definition {
+        QueryDefinition::Copy(copy) => plan_copy(copy, metastore).map(Plan::Copy),
+        QueryDefinition::Select(select) => {
+            let problems = validate_select(select, metastore);
+            if problems.is_empty() {
+                Ok(Plan::Select)
+            } else {
+                Err(problems)
+            }
+        }
+    }
+}
+
+fn plan_copy(copy: &CopyQuery, metastore: &Metastore) -> Result<CopyPlan, Vec<Problem>> {
+    let problems = validate_copy(copy, metastore);
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let table_meta = metastore
+        .find_table_by_name(&copy.destination_table_name)
+        .expect("table must exist after validation");
+    let mapping = if let Some(columns) = &copy.destination_columns {
+        columns
+            .iter()
+            .map(|col| {
+                table_meta
+                    .schema
+                    .columns
+                    .iter()
+                    .position(|c| c.name == *col)
+                    .expect("column must exist after validation")
+            })
+            .collect()
+    } else {
+        (0..table_meta.schema.columns.len()).collect()
+    };
+    let file_name = metastore.new_file_name();
+    let file_path = metastore.file_path(&file_name);
+    Ok(CopyPlan {
+        table_id: table_meta.id.clone(),
+        schema: table_meta.schema.clone(),
+        mapping,
+        source: PathBuf::from(&copy.source_filepath),
+        has_header: copy.does_csv_contain_header,
+        allow_extra_fields: copy.destination_columns.is_some(),
+        file_name,
+        file_path,
+    })
 }
 
 /// COPY
@@ -250,5 +329,21 @@ mod tests {
         let (_dir, m) = metastore();
         let query = select(vec![col("people", "id"), col("other", "x")]);
         assert!(validate(&QueryDefinition::Select(query), &m).is_err());
+    }
+
+    #[test]
+    fn plan_copy_mapping() {
+        let (_dir, m) = metastore();
+        if let Plan::Copy(copy_plan) = plan(&copy("people", None), &m).unwrap() {
+            assert_eq!(copy_plan.mapping, vec![0, 1]);
+        } else {
+            panic!("expected COPY plan");
+        }
+        if let Plan::Copy(copy_plan) = plan(&copy("people", Some(&["name", "id"])), &m).unwrap() {
+            assert_eq!(copy_plan.mapping, vec![1, 0]);
+        } else {
+            panic!("expected COPY plan");
+        }
+        assert!(plan(&copy("nope", None), &m).is_err());
     }
 }
