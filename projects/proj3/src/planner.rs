@@ -1,0 +1,254 @@
+//! Planner: checks the query against the metastore.
+
+use std::collections::HashSet;
+
+use crate::metastore::Metastore;
+use crate::model::{CopyQuery, Problem, QueryDefinition, SelectQuery};
+
+/// Checks everything that can be checked without reading files.
+/// Collect all problems at once, like in `create_table`.
+pub fn validate(definition: &QueryDefinition, metastore: &Metastore) -> Result<(), Vec<Problem>> {
+    let problems = match definition {
+        QueryDefinition::Copy(copy) => validate_copy(copy, metastore),
+        QueryDefinition::Select(select) => validate_select(select, metastore),
+    };
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+/// COPY
+fn validate_copy(copy: &CopyQuery, metastore: &Metastore) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    if let Some(table_meta) = metastore.find_table_by_name(&copy.destination_table_name) {
+        if let Some(columns) = &copy.destination_columns {
+            let mut seen = std::collections::HashSet::new();
+            for col in columns {
+                if !table_meta.schema.columns.iter().any(|c| c.name == *col) {
+                    problems.push(Problem::new(
+                        format!("Column {col} does not exist in table"),
+                        None,
+                    ));
+                }
+                if !seen.insert(col) {
+                    problems.push(Problem::new(
+                        format!("Duplicate column {col} in destinationColumns"),
+                        None,
+                    ));
+                }
+            }
+            // Since .klk does not have NULLs, every column in the table must be covered by destinationColumns.
+            for column in &table_meta.schema.columns {
+                if !seen.contains(&column.name) {
+                    problems.push(Problem::new(
+                        format!("Column {} has no source in destinationColumns", column.name),
+                        None,
+                    ));
+                }
+            }
+        }
+    } else {
+        problems.push(Problem::new(
+            format!("Table {} does not exist", copy.destination_table_name),
+            None,
+        ));
+    }
+    problems
+}
+
+/// SELECT (`SELECT cols FROM t`):
+fn validate_select(select: &SelectQuery, metastore: &Metastore) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    if select.where_clause.is_some()
+        || select.limit_clause.is_some()
+        || select.order_by_clause.is_some()
+    {
+        problems.push(Problem::new(
+            "WHERE/LIMIT/ORDER BY clause is not supported in project 3".to_string(),
+            None,
+        ));
+    }
+    if select.column_clauses.is_empty() {
+        problems.push(Problem::new(
+            "SELECT must have at least one column".to_string(),
+            None,
+        ));
+    } else {
+        let mut table_set = HashSet::new();
+        for expression in &select.column_clauses {
+            match &expression {
+                crate::model::ColumnExpression::ColumnReference(expression) => {
+                    let column_name = &expression.column_name;
+                    let table_name = &expression.table_name;
+                    if let Some(table_name) = table_name {
+                        table_set.insert(table_name);
+                        if let Some(table_meta) = metastore.find_table_by_name(table_name) {
+                            if !table_meta
+                                .schema
+                                .columns
+                                .iter()
+                                .any(|c| c.name == *column_name)
+                            {
+                                problems.push(Problem::new(
+                                    format!(
+                                        "Column {column_name} does not exist in table {table_name}"
+                                    ),
+                                    None,
+                                ));
+                            }
+                        } else {
+                            problems.push(Problem::new(
+                                format!("Table {table_name} does not exist"),
+                                None,
+                            ));
+                        }
+                    } else {
+                        problems.push(Problem::new(
+                            "Table name is required in SELECT".to_string(),
+                            None,
+                        ));
+                    }
+                }
+                _ => {
+                    problems.push(Problem::new(
+                        "Unsupported expression in SELECT".to_string(),
+                        None,
+                    ));
+                }
+            }
+        }
+        if table_set.len() > 1 {
+            problems.push(Problem::new(
+                "SELECT must reference only one table".to_string(),
+                None,
+            ));
+        }
+    }
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        Column, ColumnExpression, ColumnReferenceExpression, LogicalColumnType, TableSchema,
+    };
+
+    /// Metastore with tables `people(id INT64, name VARCHAR)` and `other(x INT64)`.
+    /// `TempDir` is returned so the directory lives as long as the test.
+    fn metastore() -> (tempfile::TempDir, Metastore) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
+        let column = |name: &str, ty| Column {
+            name: name.to_string(),
+            ty,
+        };
+        metastore
+            .create_table(TableSchema {
+                name: "people".to_string(),
+                columns: vec![
+                    column("id", LogicalColumnType::Int64),
+                    column("name", LogicalColumnType::Varchar),
+                ],
+            })
+            .unwrap();
+        metastore
+            .create_table(TableSchema {
+                name: "other".to_string(),
+                columns: vec![column("x", LogicalColumnType::Int64)],
+            })
+            .unwrap();
+        (dir, metastore)
+    }
+
+    /// COPY from `/data/a.csv` into `table`, optionally with `destinationColumns`.
+    fn copy(table: &str, destination_columns: Option<&[&str]>) -> QueryDefinition {
+        QueryDefinition::Copy(CopyQuery {
+            source_filepath: "/data/a.csv".to_string(),
+            destination_table_name: table.to_string(),
+            destination_columns: destination_columns
+                .map(|cols| cols.iter().map(|c| c.to_string()).collect()),
+            does_csv_contain_header: false,
+        })
+    }
+
+    /// Column reference `table.column`.
+    fn col(table: &str, column: &str) -> ColumnExpression {
+        ColumnExpression::ColumnReference(ColumnReferenceExpression {
+            table_name: Some(table.to_string()),
+            column_name: column.to_string(),
+        })
+    }
+
+    /// `SELECT <columns>` without any other clauses.
+    fn select(columns: Vec<ColumnExpression>) -> SelectQuery {
+        SelectQuery {
+            column_clauses: columns,
+            where_clause: None,
+            order_by_clause: None,
+            limit_clause: None,
+        }
+    }
+
+    #[test]
+    fn copy_valid() {
+        let (_dir, m) = metastore();
+        assert!(validate(&copy("people", None), &m).is_ok());
+        assert!(validate(&copy("people", Some(&["name", "id"])), &m).is_ok());
+    }
+
+    #[test]
+    fn copy_unknown_table() {
+        let (_dir, m) = metastore();
+        assert!(validate(&copy("nope", None), &m).is_err());
+    }
+
+    #[test]
+    fn copy_bad_destination_columns() {
+        let (_dir, m) = metastore();
+        let problems =
+            validate(&copy("people", Some(&["id", "id", "nonexistent"])), &m).unwrap_err();
+        // duplicate `id` + unknown `nonexistent` + `name` not covered, reported together
+        assert_eq!(problems.len(), 3);
+    }
+
+    #[test]
+    fn copy_destination_columns_must_cover_table() {
+        let (_dir, m) = metastore();
+        assert!(validate(&copy("people", Some(&["id"])), &m).is_err());
+    }
+
+    #[test]
+    fn select_valid() {
+        let (_dir, m) = metastore();
+        let query = select(vec![col("people", "name"), col("people", "id")]);
+        assert!(validate(&QueryDefinition::Select(query), &m).is_ok());
+    }
+
+    #[test]
+    fn select_unknown_table_or_column() {
+        let (_dir, m) = metastore();
+        let without_table = ColumnExpression::ColumnReference(ColumnReferenceExpression {
+            table_name: None,
+            column_name: "id".to_string(),
+        });
+        for columns in [
+            vec![col("nope", "id")],
+            vec![col("people", "nope")],
+            vec![without_table],
+            vec![],
+        ] {
+            let query = QueryDefinition::Select(select(columns));
+            assert!(validate(&query, &m).is_err(), "{query:?}");
+        }
+    }
+
+    #[test]
+    fn select_multiple_tables() {
+        let (_dir, m) = metastore();
+        let query = select(vec![col("people", "id"), col("other", "x")]);
+        assert!(validate(&QueryDefinition::Select(query), &m).is_err());
+    }
+}

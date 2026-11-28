@@ -118,6 +118,11 @@ impl Metastore {
         self.tables.get(id)
     }
 
+    /// Looks up a table by its name.
+    pub fn find_table_by_name(&self, name: &str) -> Option<&TableMeta> {
+        self.tables.values().find(|meta| meta.schema.name == name)
+    }
+
     /// Removes a table from the metastore. Returns `true` if the table existed, `false` otherwise.
     pub fn drop_table(&mut self, id: &str) -> io::Result<bool> {
         let Some(meta) = self.tables.remove(id) else {
@@ -238,5 +243,22 @@ mod tests {
         let reopened = Metastore::new(dir.path().to_path_buf());
         assert_eq!(reopened.get_table(&kept).unwrap().schema, schema);
         assert!(reopened.get_table(&dropped).is_none());
+    }
+
+    #[test]
+    fn find_table_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
+        let schema = TableSchema {
+            name: "test".to_string(),
+            columns: vec![Column {
+                name: "col".to_string(),
+                ty: LogicalColumnType::Int64,
+            }],
+        };
+        let id = metastore.create_table(schema.clone()).unwrap();
+        let meta = metastore.find_table_by_name("test").unwrap();
+        assert_eq!(meta.id, id);
+        assert!(metastore.find_table_by_name("nonexistent").is_none());
     }
 }
