@@ -1,6 +1,8 @@
 //! DBMS server with API specified in `interface/dbmsInterface.yaml``
 
 mod api;
+mod metastore;
+mod model;
 
 use std::net::SocketAddr;
 
