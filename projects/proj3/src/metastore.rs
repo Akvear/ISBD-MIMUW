@@ -6,6 +6,8 @@ use crate::model::{Problem, ShallowTable, TableId, TableSchema};
 pub struct TableMeta {
     pub id: TableId,
     pub schema: TableSchema,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 /// Error of an operation that modifies the metastore.
@@ -93,6 +95,7 @@ impl Metastore {
             TableMeta {
                 id: id.clone(),
                 schema,
+                files: Vec::new(),
             },
         );
         // Rollback if save fails
@@ -130,6 +133,31 @@ impl Metastore {
         };
         if let Err(e) = self.save() {
             self.tables.insert(meta.id.clone(), meta);
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    pub fn new_file_name(&self) -> String {
+        format!("{}.klk", uuid::Uuid::new_v4())
+    }
+
+    /// Full path of a data file: `data_dir` + name.
+    pub fn file_path(&self, name: &str) -> PathBuf {
+        PathBuf::from(&self.data_dir).join(name)
+    }
+
+    /// Registers a finished data file in table `id` and saves the metastore.
+    /// This is the COPY "commit": only after it do SELECTs see the new data.
+    pub fn add_file(&mut self, id: &str, name: String) -> io::Result<bool> {
+        let Some(meta) = self.tables.get_mut(id) else {
+            return Ok(false);
+        };
+        meta.files.push(name);
+        if let Err(e) = self.save() {
+            if let Some(meta) = self.tables.get_mut(id) {
+                meta.files.pop();
+            }
             return Err(e);
         }
         Ok(true)
@@ -260,5 +288,32 @@ mod tests {
         let meta = metastore.find_table_by_name("test").unwrap();
         assert_eq!(meta.id, id);
         assert!(metastore.find_table_by_name("nonexistent").is_none());
+    }
+
+    #[test]
+    fn add_file_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
+        let id = metastore
+            .create_table(TableSchema {
+                name: "test".to_string(),
+                columns: vec![Column {
+                    name: "col".to_string(),
+                    ty: LogicalColumnType::Int64,
+                }],
+            })
+            .unwrap();
+        let name = metastore.new_file_name();
+        assert!(metastore.add_file(&id, name.clone()).unwrap());
+
+        let reopened = Metastore::new(dir.path().to_path_buf());
+        assert_eq!(reopened.get_table(&id).unwrap().files, vec![name]);
+    }
+
+    #[test]
+    fn add_file_unknown_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
+        assert!(!metastore.add_file("nope", "a.klk".to_string()).unwrap());
     }
 }
