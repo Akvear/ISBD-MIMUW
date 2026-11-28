@@ -14,11 +14,19 @@ async fn main() {
         .unwrap_or(7777);
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
 
+    let data_dir = std::env::var("DATA_DIR").unwrap_or_else(|_| "metastore_data".to_string());
+    let data_path = std::path::PathBuf::from(&data_dir);
+    if !data_path.exists() {
+        std::fs::create_dir_all(&data_path).expect("failed to create data directory");
+    }
+
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("nie udało się otworzyć portu");
-    println!("nasłuchuję na {addr}");
-    axum::serve(listener, api::router())
+        .expect("failed to open port");
+    println!("listening on {addr}");
+    println!("data directory: {data_dir}");
+
+    axum::serve(listener, api::router(data_path))
         .await
-        .expect("błąd serwera");
+        .expect("server failed");
 }

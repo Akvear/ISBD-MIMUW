@@ -1,25 +1,62 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, io, path::PathBuf};
 
 use crate::model::{Problem, ShallowTable, TableId, TableSchema};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TableMeta {
     pub id: TableId,
     pub schema: TableSchema,
 }
 
+/// Error of an operation that modifies the metastore.
+#[derive(Debug)]
+pub enum MetastoreError {
+    /// Invalid request (-> 400).
+    Invalid(Vec<Problem>),
+    /// IO issue (-> 500).
+    Io(io::Error),
+}
+
+impl From<io::Error> for MetastoreError {
+    fn from(e: io::Error) -> Self {
+        MetastoreError::Io(e)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Metastore {
     tables: HashMap<TableId, TableMeta>,
+    data_dir: PathBuf,
+    metastore_file: PathBuf,
 }
 
 impl Metastore {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(data_dir: PathBuf) -> Self {
+        let metastore_file = data_dir.join("metastore.json");
+        if !metastore_file.exists() {
+            std::fs::write(&metastore_file, "{}").expect("failed to create metastore.json");
+        } else {
+            // Load the metastore from the file if exists
+            let data =
+                std::fs::read_to_string(&metastore_file).expect("failed to read metastore.json");
+            let tables: HashMap<TableId, TableMeta> =
+                serde_json::from_str(&data).expect("failed to parse metastore.json");
+            return Self {
+                tables,
+                data_dir,
+                metastore_file,
+            };
+        }
+
+        Self {
+            tables: HashMap::new(),
+            data_dir,
+            metastore_file,
+        }
     }
 
     /// Creates a new table in the metastore. Returns the table ID on success, or a list of problems on failure.
-    pub fn create_table(&mut self, schema: TableSchema) -> Result<TableId, Vec<Problem>> {
+    pub fn create_table(&mut self, schema: TableSchema) -> Result<TableId, MetastoreError> {
         // This does not allocate until something is pushed so it's fine to create it like this.
         let mut errors = Vec::new();
         if schema.name.is_empty() {
@@ -48,7 +85,7 @@ impl Metastore {
             }
         }
         if !errors.is_empty() {
-            return Err(errors);
+            return Err(MetastoreError::Invalid(errors));
         }
         let id = uuid::Uuid::new_v4().to_string();
         self.tables.insert(
@@ -58,6 +95,11 @@ impl Metastore {
                 schema,
             },
         );
+        // Rollback if save fails
+        if let Err(e) = self.save() {
+            self.tables.remove(&id);
+            return Err(e.into());
+        }
         Ok(id)
     }
 
@@ -77,8 +119,25 @@ impl Metastore {
     }
 
     /// Removes a table from the metastore. Returns `true` if the table existed, `false` otherwise.
-    pub fn drop_table(&mut self, id: &str) -> bool {
-        self.tables.remove(id).is_some()
+    pub fn drop_table(&mut self, id: &str) -> io::Result<bool> {
+        let Some(meta) = self.tables.remove(id) else {
+            return Ok(false);
+        };
+        if let Err(e) = self.save() {
+            self.tables.insert(meta.id.clone(), meta);
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    /// Atomically writes the metastore to disk: write to a temporary file, then `rename`.
+    fn save(&self) -> io::Result<()> {
+        let tmp = self.metastore_file.with_extension("json.tmp");
+        let data = serde_json::to_vec_pretty(&self.tables)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        io::Write::write_all(&mut file, &data)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &self.metastore_file)
     }
 }
 
@@ -89,7 +148,8 @@ mod tests {
 
     #[test]
     fn table_roundtrip() {
-        let mut metastore = Metastore::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
         let schema = TableSchema {
             name: "test".to_string(),
             columns: vec![Column {
@@ -102,13 +162,14 @@ mod tests {
         assert_eq!(meta.schema.name, schema.name);
         assert_eq!(meta.schema.columns.len(), schema.columns.len());
 
-        assert!(metastore.drop_table(&id));
-        assert!(!metastore.drop_table(&id));
+        assert!(metastore.drop_table(&id).unwrap());
+        assert!(!metastore.drop_table(&id).unwrap());
     }
 
     #[test]
     fn duplicate_table_name() {
-        let mut metastore = Metastore::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
         let schema = TableSchema {
             name: "test".to_string(),
             columns: vec![Column {
@@ -117,9 +178,9 @@ mod tests {
             }],
         };
         let _ = metastore.create_table(schema.clone()).unwrap();
-        let result = metastore.create_table(schema.clone());
-        assert!(result.is_err());
-        let errors = result.err().unwrap();
+        let Err(MetastoreError::Invalid(errors)) = metastore.create_table(schema.clone()) else {
+            panic!("expected validation error");
+        };
         assert!(
             errors
                 .iter()
@@ -129,7 +190,8 @@ mod tests {
 
     #[test]
     fn duplicate_column_name() {
-        let mut metastore = Metastore::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
         let schema = TableSchema {
             name: "test".to_string(),
             columns: vec![
@@ -143,13 +205,38 @@ mod tests {
                 },
             ],
         };
-        let result = metastore.create_table(schema.clone());
-        assert!(result.is_err());
-        let errors = result.err().unwrap();
+        let Err(MetastoreError::Invalid(errors)) = metastore.create_table(schema.clone()) else {
+            panic!("expected validation error");
+        };
         assert!(
             errors
                 .iter()
                 .any(|e| e.error == "Column name is duplicated")
         );
+    }
+
+    #[test]
+    fn survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = TableSchema {
+            name: "test".to_string(),
+            columns: vec![Column {
+                name: "col".to_string(),
+                ty: LogicalColumnType::Int64,
+            }],
+        };
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
+        let kept = metastore.create_table(schema.clone()).unwrap();
+        let dropped = metastore
+            .create_table(TableSchema {
+                name: "other".to_string(),
+                ..schema.clone()
+            })
+            .unwrap();
+        metastore.drop_table(&dropped).unwrap();
+
+        let reopened = Metastore::new(dir.path().to_path_buf());
+        assert_eq!(reopened.get_table(&kept).unwrap().schema, schema);
+        assert!(reopened.get_table(&dropped).is_none());
     }
 }

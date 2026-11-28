@@ -1,5 +1,6 @@
 //! HTTP Endpoints for the Rest API.
 
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -11,7 +12,7 @@ use axum::{
 };
 use serde::Serialize;
 
-use crate::metastore::Metastore;
+use crate::metastore::{Metastore, MetastoreError};
 use crate::model::{
     ErrorMessage, MultipleProblemsError, Problem, ShallowTable, TableId, TableSchema,
 };
@@ -34,10 +35,10 @@ fn bad_body(rejection: JsonRejection) -> ApiError<MultipleProblemsError> {
     )
 }
 
-pub fn router() -> Router {
+pub fn router(data_dir: PathBuf) -> Router {
     let state = AppState {
         started: Instant::now(),
-        metastore: Arc::new(RwLock::new(Metastore::new())),
+        metastore: Arc::new(RwLock::new(Metastore::new(data_dir))),
     };
     Router::new()
         .route("/system/info", get(system_info))
@@ -99,9 +100,18 @@ async fn create_table(
     let mut metastore = state.metastore.write().unwrap();
     match metastore.create_table(schema) {
         Ok(id) => Ok(Json(id)),
-        Err(problems) => Err((
+        Err(MetastoreError::Invalid(problems)) => Err((
             StatusCode::BAD_REQUEST,
             Json(MultipleProblemsError { problems }),
+        )),
+        Err(MetastoreError::Io(e)) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(MultipleProblemsError {
+                problems: vec![Problem::new(
+                    "Failed to save metastore",
+                    Some(e.to_string()),
+                )],
+            }),
         )),
     }
 }
@@ -112,14 +122,19 @@ async fn delete_table(
     Path(table_id): Path<String>,
 ) -> Result<StatusCode, ApiError<ErrorMessage>> {
     let mut metastore = state.metastore.write().unwrap();
-    if metastore.drop_table(&table_id) {
-        Ok(StatusCode::OK)
-    } else {
-        Err((
+    match metastore.drop_table(&table_id) {
+        Ok(true) => Ok(StatusCode::OK),
+        Ok(false) => Err((
             StatusCode::NOT_FOUND,
             Json(ErrorMessage {
                 message: format!("Table {table_id} not found"),
             }),
-        ))
+        )),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage {
+                message: format!("Failed to save metastore: {e}"),
+            }),
+        )),
     }
 }
