@@ -2,8 +2,12 @@
 
 use std::collections::HashSet;
 
-use crate::{metastore::Metastore, model::ColumnExpression};
+use crate::{
+    metastore::{DataFile, Metastore},
+    model::ColumnExpression,
+};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::model::{CopyQuery, Problem, QueryDefinition, SelectQuery, TableId, TableSchema};
 
@@ -30,7 +34,7 @@ pub enum Plan {
 #[derive(Debug, Clone)]
 pub struct SelectPlan {
     /// Snapshot of the table's data files at planning time.
-    pub files: Vec<PathBuf>,
+    pub files: Vec<Arc<DataFile>>,
     /// Projection: `columns[i]` = index of the table column returned as result column `i`
     pub columns: Vec<usize>,
 }
@@ -129,11 +133,7 @@ fn plan_select(select: &SelectQuery, metastore: &Metastore) -> Result<SelectPlan
         }
     }
 
-    let files = table_meta
-        .files
-        .iter()
-        .map(|f| metastore.file_path(f))
-        .collect();
+    let files = table_meta.files.clone();
 
     Ok(SelectPlan { files, columns })
 }
@@ -387,7 +387,8 @@ mod tests {
         let id = m.find_table_by_name("people").unwrap().id.clone();
         assert!(m.add_file(&id, "a.klk".into()).unwrap());
         if let Plan::Select(select_plan) = plan(&QueryDefinition::Select(query), &m).unwrap() {
-            assert_eq!(select_plan.files, vec![m.file_path("a.klk")]);
+            assert_eq!(select_plan.files.len(), 1);
+            assert_eq!(select_plan.files[0].path(), m.file_path("a.klk"));
         } else {
             panic!("expected SELECT plan");
         }

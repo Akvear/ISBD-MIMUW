@@ -13,7 +13,7 @@ use crate::planner::SelectPlan;
 pub fn execute_select(plan: &SelectPlan) -> Result<Vec<QueryResultBatch>, Problem> {
     let mut batches = Vec::new();
     for file in plan.files.iter() {
-        let mut file_reader = FileReader::open(File::open(file)?)?;
+        let mut file_reader = FileReader::open(File::open(file.path())?)?;
         for batch in file_reader.batches() {
             let batch = batch?;
             let row_count = batch.num_rows() as i32;
@@ -58,6 +58,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::metastore::DataFile;
 
     /// Writes a file with columns `id INT64, name VARCHAR, flag BOOL`, one batch.
     fn write_file(path: &Path, ids: &[i64], names: &[&str], flags: &[bool]) {
@@ -84,8 +85,13 @@ mod tests {
         writer.finish().unwrap();
     }
 
+    fn data_file(path: PathBuf) -> Arc<DataFile> {
+        Arc::new(DataFile::new("test.klk".to_string(), path))
+    }
+
     /// Result as JSON — checks the exact shape returned by `/result`.
-    fn run(files: Vec<PathBuf>, columns: Vec<usize>) -> serde_json::Value {
+    fn run(paths: Vec<PathBuf>, columns: Vec<usize>) -> serde_json::Value {
+        let files = paths.into_iter().map(data_file).collect();
         let result = execute_select(&SelectPlan { files, columns }).unwrap();
         serde_json::to_value(result).unwrap()
     }
@@ -126,7 +132,7 @@ mod tests {
     #[test]
     fn missing_file_is_error() {
         let plan = SelectPlan {
-            files: vec![PathBuf::from("/nonexistent/a.klk")],
+            files: vec![data_file(PathBuf::from("/nonexistent/a.klk"))],
             columns: vec![0],
         };
         assert!(execute_select(&plan).is_err());

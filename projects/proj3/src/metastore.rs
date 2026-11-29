@@ -1,13 +1,69 @@
-use std::{collections::HashMap, io, path::PathBuf};
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::model::{Problem, ShallowTable, TableId, TableSchema};
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone)]
 pub struct TableMeta {
     pub id: TableId,
     pub schema: TableSchema,
+    /// Data files of the table. Shared with running SELECTs.
+    pub files: Vec<Arc<DataFile>>,
+}
+
+/// One `.klk` data file of a table.
+///
+/// Dropping a table must not break SELECTs that are already running
+/// so its files are not deleted right away.
+#[derive(Debug)]
+pub struct DataFile {
+    name: String,
+    path: PathBuf,
+    /// Set by `drop_table`; checked in `Drop`.
+    deleted: AtomicBool,
+}
+
+impl DataFile {
+    pub fn new(name: String, path: PathBuf) -> Self {
+        Self {
+            name,
+            path,
+            deleted: AtomicBool::new(false),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Delete the file from disk once nobody uses it any more.
+    fn mark_deleted(&self) {
+        self.deleted.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for DataFile {
+    fn drop(&mut self) {
+        if *self.deleted.get_mut() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// `TableMeta` as stored in `metastore.json`: files as plain names.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct StoredTable {
+    id: TableId,
+    schema: TableSchema,
     #[serde(default)]
-    pub files: Vec<String>,
+    files: Vec<String>,
 }
 
 /// Error of an operation that modifies the metastore.
@@ -41,13 +97,32 @@ impl Metastore {
             // Load the metastore from the file if exists
             let data =
                 std::fs::read_to_string(&metastore_file).expect("failed to read metastore.json");
-            let tables: HashMap<TableId, TableMeta> =
+            let stored: HashMap<TableId, StoredTable> =
                 serde_json::from_str(&data).unwrap_or_else(|e| {
                     panic!(
                         "failed to parse {}: {e} (fix or remove the file)",
                         metastore_file.display()
                     );
                 });
+            let tables = stored
+                .into_iter()
+                .map(|(id, table)| {
+                    let files = table
+                        .files
+                        .into_iter()
+                        .map(|name| {
+                            let path = data_dir.join(&name);
+                            Arc::new(DataFile::new(name, path))
+                        })
+                        .collect();
+                    let meta = TableMeta {
+                        id: table.id,
+                        schema: table.schema,
+                        files,
+                    };
+                    (id, meta)
+                })
+                .collect();
             return Self {
                 tables,
                 data_dir,
@@ -130,7 +205,7 @@ impl Metastore {
         self.tables.values().find(|meta| meta.schema.name == name)
     }
 
-    /// Removes a table from the metastore. Returns `true` if the table existed, `false` otherwise.
+    /// Marks a table for deletion in the metastore. Returns `true` if the table existed, `false` otherwise.
     pub fn drop_table(&mut self, id: &str) -> io::Result<bool> {
         let Some(meta) = self.tables.remove(id) else {
             return Ok(false);
@@ -138,6 +213,9 @@ impl Metastore {
         if let Err(e) = self.save() {
             self.tables.insert(meta.id.clone(), meta);
             return Err(e);
+        }
+        for file in &meta.files {
+            file.mark_deleted();
         }
         Ok(true)
     }
@@ -157,7 +235,8 @@ impl Metastore {
         let Some(meta) = self.tables.get_mut(id) else {
             return Ok(false);
         };
-        meta.files.push(name);
+        let path = self.data_dir.join(&name);
+        meta.files.push(Arc::new(DataFile::new(name, path)));
         if let Err(e) = self.save() {
             if let Some(meta) = self.tables.get_mut(id) {
                 meta.files.pop();
@@ -170,7 +249,19 @@ impl Metastore {
     /// Atomically writes the metastore to disk: write to a temporary file, then `rename`.
     fn save(&self) -> io::Result<()> {
         let tmp = self.metastore_file.with_extension("json.tmp");
-        let data = serde_json::to_vec_pretty(&self.tables)?;
+        let stored: HashMap<&TableId, StoredTable> = self
+            .tables
+            .iter()
+            .map(|(id, meta)| {
+                let table = StoredTable {
+                    id: meta.id.clone(),
+                    schema: meta.schema.clone(),
+                    files: meta.files.iter().map(|f| f.name().to_string()).collect(),
+                };
+                (id, table)
+            })
+            .collect();
+        let data = serde_json::to_vec_pretty(&stored)?;
         let mut file = std::fs::File::create(&tmp)?;
         io::Write::write_all(&mut file, &data)?;
         file.sync_all()?;
@@ -311,7 +402,53 @@ mod tests {
         assert!(metastore.add_file(&id, name.clone()).unwrap());
 
         let reopened = Metastore::new(dir.path().to_path_buf());
-        assert_eq!(reopened.get_table(&id).unwrap().files, vec![name]);
+        let files = &reopened.get_table(&id).unwrap().files;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name(), name);
+        assert_eq!(files[0].path(), dir.path().join(&name));
+    }
+
+    /// Table with one data file that really exists on disk.
+    fn table_with_file(metastore: &mut Metastore) -> (TableId, PathBuf) {
+        let id = metastore
+            .create_table(TableSchema {
+                name: "test".to_string(),
+                columns: vec![Column {
+                    name: "col".to_string(),
+                    ty: LogicalColumnType::Int64,
+                }],
+            })
+            .unwrap();
+        let name = metastore.new_file_name();
+        let path = metastore.file_path(&name);
+        std::fs::write(&path, b"data").unwrap();
+        assert!(metastore.add_file(&id, name).unwrap());
+        (id, path)
+    }
+
+    #[test]
+    fn drop_table_deletes_unused_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
+        let (id, path) = table_with_file(&mut metastore);
+
+        assert!(metastore.drop_table(&id).unwrap());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn dropped_file_lives_while_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
+        let (id, path) = table_with_file(&mut metastore);
+        // Mimic SELECT: keep a clone of the file's `Arc`.
+        let in_use = Arc::clone(&metastore.get_table(&id).unwrap().files[0]);
+
+        assert!(metastore.drop_table(&id).unwrap());
+        assert!(path.exists(), "a running query still reads the file");
+
+        drop(in_use); // the query finished
+        assert!(!path.exists());
     }
 
     #[test]
