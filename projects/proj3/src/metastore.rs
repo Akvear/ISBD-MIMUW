@@ -62,28 +62,27 @@ impl Metastore {
         // This does not allocate until something is pushed so it's fine to create it like this.
         let mut errors = Vec::new();
         if schema.name.is_empty() {
-            errors.push(Problem::new("Table name is empty", None));
+            errors.push(Problem::new("Table name is empty"));
         }
         if self
             .tables
             .values()
             .any(|meta| meta.schema.name == schema.name)
         {
-            errors.push(Problem::new("Table name is already taken", None));
+            errors.push(Problem::new("Table name is already taken"));
         }
         if schema.columns.is_empty() {
-            errors.push(Problem::new("Table has no columns", None));
+            errors.push(Problem::new("Table has no columns"));
         }
         let mut column_names = std::collections::HashSet::new();
         for column in &schema.columns {
             if column.name.is_empty() {
-                errors.push(Problem::new("Column name is empty", None));
+                errors.push(Problem::new("Column name is empty"));
             }
             if !column_names.insert(&column.name) {
-                errors.push(Problem::new(
-                    "Column name is duplicated",
-                    Some(column.name.clone()),
-                ));
+                errors.push(
+                    Problem::new("Column name is duplicated").with_context(column.name.clone()),
+                );
             }
         }
         if !errors.is_empty() {

@@ -109,22 +109,18 @@ pub fn execute_copy(plan: &CopyPlan) -> Result<u64, Problem> {
         if record.len() < plan.mapping.len()
             || (record.len() > plan.mapping.len() && !plan.allow_extra_fields)
         {
-            return Err(Problem::new(
-                format!(
-                    "Row has {} fields, expected {}",
-                    record.len(),
-                    plan.mapping.len()
-                ),
-                record.position().map(|p| format!("line {}", p.line())),
-            ));
+            return Err(Problem::new(format!(
+                "Row has {} fields, expected {}",
+                record.len(),
+                plan.mapping.len()
+            ))
+            .with_context(line(record.position())));
         }
         for (i, &target) in plan.mapping.iter().enumerate() {
             buffers[target].push(&record[i]).map_err(|e| {
                 let column = &plan.schema.columns[target].name;
-                Problem::new(
-                    format!("{e} in column {column}"),
-                    record.position().map(|p| format!("line {}", p.line())),
-                )
+                Problem::new(format!("{e} in column {column}"))
+                    .with_context(line(record.position()))
             })?;
         }
         rows += 1;
@@ -135,13 +131,20 @@ pub fn execute_copy(plan: &CopyPlan) -> Result<u64, Problem> {
     }
 
     if rows == 0 {
-        return Err(Problem::new("CSV file contains no data rows", None));
+        return Err(Problem::new("CSV file contains no data rows"));
     }
     if buffers[0].len() > 0 {
         flush(&mut writer, &schema, &mut buffers)?;
     }
     writer.finish()?.sync_all()?;
     Ok(rows)
+}
+
+fn line(position: Option<&csv::Position>) -> String {
+    position.map_or_else(
+        || "unknown line".to_string(),
+        |p| format!("line {}", p.line()),
+    )
 }
 
 /// Builds a batch from the buffers and writes it to the file.
@@ -158,26 +161,29 @@ fn flush(
 
 impl From<std::io::Error> for Problem {
     fn from(e: std::io::Error) -> Self {
-        Problem::new(format!("I/O error: {e}"), None)
+        Problem::new(format!("I/O error: {e}"))
     }
 }
 
 impl From<csv::Error> for Problem {
     fn from(e: csv::Error) -> Self {
-        let line = e.position().map(|p| format!("line {}", p.line()));
-        Problem::new(format!("CSV error: {e}"), line)
+        let problem = Problem::new(format!("CSV error: {e}"));
+        match e.position() {
+            Some(position) => problem.with_context(line(Some(position))),
+            None => problem,
+        }
     }
 }
 
 impl From<klakier::KlakierError> for Problem {
     fn from(e: klakier::KlakierError) -> Self {
-        Problem::new(format!("Failed to write data file: {e}"), None)
+        Problem::new(format!("Failed to write data file: {e}"))
     }
 }
 
 impl From<klakier::batch::BatchError> for Problem {
     fn from(e: klakier::batch::BatchError) -> Self {
-        Problem::new(format!("Failed to build batch: {e:?}"), None)
+        Problem::new(format!("Failed to build batch: {e:?}"))
     }
 }
 

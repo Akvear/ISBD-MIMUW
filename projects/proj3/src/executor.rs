@@ -55,7 +55,6 @@ pub async fn run_query(
                                 &id,
                                 vec![Problem::new(
                                     "Table was dropped while the query was running",
-                                    None,
                                 )],
                             );
                         }
@@ -63,10 +62,9 @@ pub async fn run_query(
                             let _ = std::fs::remove_file(&file_path);
                             queries.lock().unwrap().fail(
                                 &id,
-                                vec![Problem::new(
-                                    format!("Failed to add file to metastore: {io}"),
-                                    None,
-                                )],
+                                vec![Problem::new(format!(
+                                    "Failed to add file to metastore: {io}"
+                                ))],
                             );
                         }
                     }
@@ -79,7 +77,7 @@ pub async fn run_query(
                     let _ = std::fs::remove_file(&file_path);
                     queries.lock().unwrap().fail(
                         &id,
-                        vec![Problem::new(format!("Query failed: {join_error}"), None)],
+                        vec![Problem::new(format!("Query failed: {join_error}"))],
                     );
                 }
             }

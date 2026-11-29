@@ -106,33 +106,31 @@ fn validate_copy(copy: &CopyQuery, metastore: &Metastore) -> Vec<Problem> {
             let mut seen = std::collections::HashSet::new();
             for col in columns {
                 if !table_meta.schema.columns.iter().any(|c| c.name == *col) {
-                    problems.push(Problem::new(
-                        format!("Column {col} does not exist in table"),
-                        None,
-                    ));
+                    problems.push(Problem::new(format!(
+                        "Column {col} does not exist in table"
+                    )));
                 }
                 if !seen.insert(col) {
-                    problems.push(Problem::new(
-                        format!("Duplicate column {col} in destinationColumns"),
-                        None,
-                    ));
+                    problems.push(Problem::new(format!(
+                        "Duplicate column {col} in destinationColumns"
+                    )));
                 }
             }
             // Since .klk does not have NULLs, every column in the table must be covered by destinationColumns.
             for column in &table_meta.schema.columns {
                 if !seen.contains(&column.name) {
-                    problems.push(Problem::new(
-                        format!("Column {} has no source in destinationColumns", column.name),
-                        None,
-                    ));
+                    problems.push(Problem::new(format!(
+                        "Column {} has no source in destinationColumns",
+                        column.name
+                    )));
                 }
             }
         }
     } else {
-        problems.push(Problem::new(
-            format!("Table {} does not exist", copy.destination_table_name),
-            None,
-        ));
+        problems.push(Problem::new(format!(
+            "Table {} does not exist",
+            copy.destination_table_name
+        )));
     }
     problems
 }
@@ -146,13 +144,11 @@ fn validate_select(select: &SelectQuery, metastore: &Metastore) -> Vec<Problem> 
     {
         problems.push(Problem::new(
             "WHERE/LIMIT/ORDER BY clause is not supported in project 3".to_string(),
-            None,
         ));
     }
     if select.column_clauses.is_empty() {
         problems.push(Problem::new(
             "SELECT must have at least one column".to_string(),
-            None,
         ));
     } else {
         let mut table_set = HashSet::new();
@@ -170,38 +166,26 @@ fn validate_select(select: &SelectQuery, metastore: &Metastore) -> Vec<Problem> 
                                 .iter()
                                 .any(|c| c.name == *column_name)
                             {
-                                problems.push(Problem::new(
-                                    format!(
-                                        "Column {column_name} does not exist in table {table_name}"
-                                    ),
-                                    None,
-                                ));
+                                problems.push(Problem::new(format!(
+                                    "Column {column_name} does not exist in table {table_name}"
+                                )));
                             }
                         } else {
-                            problems.push(Problem::new(
-                                format!("Table {table_name} does not exist"),
-                                None,
-                            ));
+                            problems
+                                .push(Problem::new(format!("Table {table_name} does not exist")));
                         }
                     } else {
-                        problems.push(Problem::new(
-                            "Table name is required in SELECT".to_string(),
-                            None,
-                        ));
+                        problems.push(Problem::new("Table name is required in SELECT".to_string()));
                     }
                 }
                 _ => {
-                    problems.push(Problem::new(
-                        "Unsupported expression in SELECT".to_string(),
-                        None,
-                    ));
+                    problems.push(Problem::new("Unsupported expression in SELECT".to_string()));
                 }
             }
         }
         if table_set.len() > 1 {
             problems.push(Problem::new(
                 "SELECT must reference only one table".to_string(),
-                None,
             ));
         }
     }

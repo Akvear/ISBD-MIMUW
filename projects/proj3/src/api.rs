@@ -33,7 +33,7 @@ fn bad_body(rejection: JsonRejection) -> ApiError<MultipleProblemsError> {
     (
         StatusCode::BAD_REQUEST,
         Json(MultipleProblemsError {
-            problems: vec![Problem::new(rejection.body_text(), None)],
+            problems: vec![Problem::new(rejection.body_text())],
         }),
     )
 }
@@ -115,10 +115,9 @@ async fn create_table(
         Err(MetastoreError::Io(e)) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(MultipleProblemsError {
-                problems: vec![Problem::new(
-                    "Failed to save metastore",
-                    Some(e.to_string()),
-                )],
+                problems: vec![
+                    Problem::new("Failed to save metastore").with_context(e.to_string()),
+                ],
             }),
         )),
     }

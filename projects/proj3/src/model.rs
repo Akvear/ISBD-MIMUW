@@ -37,11 +37,17 @@ pub struct Problem {
 }
 
 impl Problem {
-    pub fn new(error: impl Into<String>, context: Option<String>) -> Self {
+    pub fn new(error: impl Into<String>) -> Self {
         Self {
             error: error.into(),
-            context,
+            context: None,
         }
+    }
+
+    /// Adds context for the user, e.g. which column or line caused the problem.
+    pub fn with_context(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(context.into());
+        self
     }
 }
 
