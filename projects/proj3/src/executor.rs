@@ -21,7 +21,8 @@ pub async fn run_query(
         .set_status(&id, crate::model::QueryStatus::Planning);
 
     let definition = queries.lock().unwrap().get(&id).unwrap().definition.clone();
-    let plan = match crate::planner::plan(&definition, &metastore.read().unwrap()) {
+    let plan = crate::planner::plan(&definition, &metastore.read().unwrap());
+    let plan = match plan {
         Ok(plan) => plan,
         Err(e) => {
             queries.lock().unwrap().fail(&id, e);

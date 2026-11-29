@@ -42,7 +42,12 @@ impl Metastore {
             let data =
                 std::fs::read_to_string(&metastore_file).expect("failed to read metastore.json");
             let tables: HashMap<TableId, TableMeta> =
-                serde_json::from_str(&data).expect("failed to parse metastore.json");
+                serde_json::from_str(&data).unwrap_or_else(|e| {
+                    panic!(
+                        "failed to parse {}: {e} (fix or remove the file)",
+                        metastore_file.display()
+                    );
+                });
             return Self {
                 tables,
                 data_dir,

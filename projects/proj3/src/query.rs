@@ -74,7 +74,6 @@ impl QueryRegistry {
     }
 
     pub fn set_status(&mut self, id: &str, status: QueryStatus) {
-        // TODO: reconsider whether to return a Result instead of silently ignoring unknown ids
         if let Some(entry) = self.queries.get_mut(id) {
             entry.status = status;
         }
