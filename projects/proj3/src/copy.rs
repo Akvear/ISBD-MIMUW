@@ -15,6 +15,7 @@ pub fn to_data_type(ty: LogicalColumnType) -> DataType {
     match ty {
         LogicalColumnType::Int64 => DataType::Int64,
         LogicalColumnType::Varchar => DataType::Varchar,
+        LogicalColumnType::Boolean => DataType::Bool,
     }
 }
 
@@ -33,6 +34,7 @@ pub fn to_klakier_schema(schema: &TableSchema) -> Arc<Schema> {
 enum ColumnBuffer {
     Int64(Vec<i64>),
     Varchar(Varchar),
+    Bool(Vec<bool>),
 }
 
 impl ColumnBuffer {
@@ -40,6 +42,7 @@ impl ColumnBuffer {
         match ty {
             LogicalColumnType::Int64 => ColumnBuffer::Int64(Vec::with_capacity(MAX_BATCH_SIZE)),
             LogicalColumnType::Varchar => ColumnBuffer::Varchar(Varchar::new()),
+            LogicalColumnType::Boolean => ColumnBuffer::Bool(Vec::with_capacity(MAX_BATCH_SIZE)),
         }
     }
 
@@ -58,6 +61,10 @@ impl ColumnBuffer {
                 varchar.push(field.as_bytes());
                 Ok(())
             }
+            ColumnBuffer::Bool(vec) => {
+                vec.push(parse_bool(field)?);
+                Ok(())
+            }
         }
     }
 
@@ -65,6 +72,7 @@ impl ColumnBuffer {
     fn take(&mut self) -> Column {
         match self {
             ColumnBuffer::Int64(vec) => Column::Int64(std::mem::take(vec)),
+            ColumnBuffer::Bool(vec) => Column::Bool(std::mem::take(vec)),
             ColumnBuffer::Varchar(varchar) => {
                 let new_varchar = Varchar::new();
                 let old_varchar = std::mem::replace(varchar, new_varchar);
@@ -77,7 +85,21 @@ impl ColumnBuffer {
         match self {
             ColumnBuffer::Int64(vec) => vec.len(),
             ColumnBuffer::Varchar(varchar) => varchar.len(),
+            ColumnBuffer::Bool(vec) => vec.len(),
         }
+    }
+}
+
+fn parse_bool(field: &str) -> Result<bool, String> {
+    let field = field.trim();
+    if field.eq_ignore_ascii_case("true") {
+        Ok(true)
+    } else if field.eq_ignore_ascii_case("false") {
+        Ok(false)
+    } else {
+        Err(format!(
+            "Invalid BOOLEAN value: {field:?} (expected true or false)"
+        ))
     }
 }
 

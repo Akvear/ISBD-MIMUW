@@ -7,6 +7,9 @@ pub type TableId = String;
 pub enum LogicalColumnType {
     Int64,
     Varchar,
+    /// Not in `interface/dbmsInterface.yaml` (only INT64 and VARCHAR there)
+    /// But adding this does not really cost anything since we don't have any operations.
+    Boolean,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
