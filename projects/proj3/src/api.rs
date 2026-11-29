@@ -14,10 +14,10 @@ use serde::Serialize;
 
 use crate::metastore::{Metastore, MetastoreError};
 use crate::model::{
-    ErrorMessage, ExecuteQueryRequest, MultipleProblemsError, Problem, Query, QueryId,
-    ShallowQuery, ShallowTable, TableId, TableSchema,
+    ErrorMessage, ExecuteQueryRequest, GetQueryResultRequest, MultipleProblemsError, Problem,
+    Query, QueryId, QueryResultBatch, ShallowQuery, ShallowTable, TableId, TableSchema,
 };
-use crate::query::QueryRegistry;
+use crate::query::{QueryRegistry, ResultError};
 
 #[derive(Clone)]
 struct AppState {
@@ -53,6 +53,7 @@ pub fn router(data_dir: PathBuf) -> Router {
         .route("/queries", get(get_queries))
         .route("/query/{query_id}", get(get_query))
         .route("/error/{query_id}", get(get_query_error))
+        .route("/result/{query_id}", get(get_query_result))
         .with_state(state)
 }
 
@@ -222,5 +223,57 @@ async fn get_query_error(
                 message: format!("Query {query_id} not found"),
             }),
         ))
+    }
+}
+
+/// GET /result/{id} -> 200 + QueryResult, 404 when the query does not exist,
+/// 400 when its result is not available or the body is invalid.
+async fn get_query_result(
+    State(state): State<AppState>,
+    Path(query_id): Path<String>,
+    payload: Result<Option<Json<GetQueryResultRequest>>, JsonRejection>,
+) -> Result<Json<Vec<QueryResultBatch>>, ApiError<ErrorMessage>> {
+    let request = match payload {
+        Ok(Some(Json(request))) => request,
+        Ok(None) => GetQueryResultRequest::default(),
+        Err(rejection) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorMessage {
+                    message: rejection.body_text(),
+                }),
+            ));
+        }
+    };
+    if let Some(limit) = request.row_limit
+        && limit < 0
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorMessage {
+                message: format!("rowLimit must be non-negative, got {limit}"),
+            }),
+        ));
+    }
+
+    let result = state.queries.lock().unwrap().read_result(
+        &query_id,
+        request.row_limit,
+        request.flush_result,
+    );
+    match result {
+        Ok(batches) => Ok(Json(batches)),
+        Err(ResultError::NotFound) => Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorMessage {
+                message: format!("Query {query_id} not found"),
+            }),
+        )),
+        Err(ResultError::NotAvailable) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorMessage {
+                message: format!("Result of query {query_id} is not available"),
+            }),
+        )),
     }
 }

@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use crate::model::{
-    Problem, Query, QueryDefinition, QueryId, QueryResultBatch, QueryStatus, ShallowQuery,
+    Problem, Query, QueryDefinition, QueryId, QueryResultBatch, QueryStatus, ResultColumn,
+    ShallowQuery,
 };
 
 #[derive(Debug, Clone)]
@@ -93,5 +94,79 @@ impl QueryRegistry {
             entry.status = QueryStatus::Completed;
             entry.result = Some(result);
         }
+    }
+
+    /// Result for `GET /result/{id}`.
+    pub fn read_result(
+        &mut self,
+        id: &str,
+        row_limit: Option<i32>,
+        flush: bool,
+    ) -> Result<Vec<QueryResultBatch>, ResultError> {
+        let Some(entry) = self.queries.get_mut(id) else {
+            return Err(ResultError::NotFound);
+        };
+        if !entry.is_result_available() {
+            return Err(ResultError::NotAvailable);
+        }
+        if flush {
+            let result = entry.result.take().unwrap();
+            if let Some(limit) = row_limit {
+                Ok(limit_rows(result, limit))
+            } else {
+                Ok(result)
+            }
+        } else {
+            let result = entry.result.as_ref().unwrap().clone();
+            if let Some(limit) = row_limit {
+                Ok(limit_rows(result, limit))
+            } else {
+                Ok(result)
+            }
+        }
+    }
+}
+
+/// Why `read_result` cannot return a result.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResultError {
+    /// No query with this id (-> 404).
+    NotFound,
+    /// The query exists but has no result to return (-> 400).
+    NotAvailable,
+}
+
+/// Keeps only the first `limit` rows across all batches.
+fn limit_rows(batches: Vec<QueryResultBatch>, limit: i32) -> Vec<QueryResultBatch> {
+    debug_assert!(limit >= 0, "rowLimit is validated in the handler");
+    let mut remaining = limit;
+    let mut result = Vec::new();
+    for mut batch in batches {
+        if remaining == 0 {
+            break;
+        }
+        if batch.row_count <= remaining {
+            remaining -= batch.row_count;
+            result.push(batch);
+        } else {
+            for column in &mut batch.columns {
+                truncate_column(column, remaining);
+            }
+            batch.row_count = remaining;
+            result.push(batch);
+            break;
+        }
+    }
+    result
+}
+
+/// Shortens a result column to `len` values (`Vec::truncate` in every variant).
+fn truncate_column(column: &mut ResultColumn, len: i32) {
+    // `len` comes from `remaining`, which is never negative for a non-negative limit.
+    let len = len as usize;
+    match column {
+        ResultColumn::Int64(values) => values.truncate(len),
+        ResultColumn::Varchar(values) => values.truncate(len),
+        ResultColumn::Boolean(values) => values.truncate(len),
     }
 }
