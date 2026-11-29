@@ -1,6 +1,7 @@
 //! DBMS server with API specified in `interface/dbmsInterface.yaml``
 
 mod api;
+mod copy;
 mod executor;
 mod metastore;
 mod model;
