@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use crate::model::{Problem, Query, QueryDefinition, QueryId, QueryStatus, ShallowQuery};
+use crate::model::{
+    Problem, Query, QueryDefinition, QueryId, QueryResultBatch, QueryStatus, ShallowQuery,
+};
 
 #[derive(Debug, Clone)]
 pub struct QueryEntry {
@@ -10,11 +12,15 @@ pub struct QueryEntry {
     pub definition: QueryDefinition,
     pub status: QueryStatus,
     pub problems: Vec<Problem>,
+    pub result: Option<Vec<QueryResultBatch>>,
 }
 
 impl QueryEntry {
     pub fn is_result_available(&self) -> bool {
-        false
+        match self.status {
+            QueryStatus::Completed => self.result.is_some(),
+            _ => false,
+        }
     }
 
     pub fn to_query(&self) -> Query {
@@ -45,6 +51,7 @@ impl QueryRegistry {
             definition,
             status: QueryStatus::Created,
             problems: Vec::new(),
+            result: None,
         };
         self.queries.insert(id.clone(), entry);
         id
@@ -77,6 +84,14 @@ impl QueryRegistry {
         if let Some(entry) = self.queries.get_mut(id) {
             entry.status = QueryStatus::Failed;
             entry.problems = problems;
+        }
+    }
+
+    /// Stores the result of a SELECT and sets `COMPLETED`.
+    pub fn complete_with_result(&mut self, id: &str, result: Vec<QueryResultBatch>) {
+        if let Some(entry) = self.queries.get_mut(id) {
+            entry.status = QueryStatus::Completed;
+            entry.result = Some(result);
         }
     }
 }

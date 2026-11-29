@@ -7,6 +7,7 @@ mod metastore;
 mod model;
 mod planner;
 mod query;
+mod select;
 
 use std::net::SocketAddr;
 

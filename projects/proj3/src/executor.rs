@@ -7,6 +7,7 @@ use crate::metastore::Metastore;
 use crate::model::{Problem, QueryId};
 use crate::planner::Plan;
 use crate::query::QueryRegistry;
+use crate::select::execute_select;
 
 /// Started with `tokio::spawn` right after the query is registered.
 pub async fn run_query(
@@ -82,13 +83,21 @@ pub async fn run_query(
                 }
             }
         }
-        Plan::Select => {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-            queries
-                .lock()
-                .unwrap()
-                .set_status(&id, crate::model::QueryStatus::Completed);
+        Plan::Select(select_plan) => {
+            match tokio::task::spawn_blocking(move || execute_select(&select_plan)).await {
+                Ok(Ok(result)) => {
+                    queries.lock().unwrap().complete_with_result(&id, result);
+                }
+                Ok(Err(problem)) => {
+                    queries.lock().unwrap().fail(&id, vec![problem]);
+                }
+                Err(join_error) => {
+                    queries.lock().unwrap().fail(
+                        &id,
+                        vec![Problem::new(format!("Query failed: {join_error}"))],
+                    );
+                }
+            }
         }
     }
 }

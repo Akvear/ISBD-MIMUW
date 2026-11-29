@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::metastore::Metastore;
+use crate::{metastore::Metastore, model::ColumnExpression};
 use std::path::PathBuf;
 
 use crate::model::{CopyQuery, Problem, QueryDefinition, SelectQuery, TableId, TableSchema};
@@ -24,7 +24,15 @@ pub fn validate(definition: &QueryDefinition, metastore: &Metastore) -> Result<(
 #[derive(Debug, Clone)]
 pub enum Plan {
     Copy(CopyPlan),
-    Select,
+    Select(SelectPlan),
+}
+
+#[derive(Debug, Clone)]
+pub struct SelectPlan {
+    /// Snapshot of the table's data files at planning time.
+    pub files: Vec<PathBuf>,
+    /// Projection: `columns[i]` = index of the table column returned as result column `i`
+    pub columns: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,14 +58,7 @@ pub struct CopyPlan {
 pub fn plan(definition: &QueryDefinition, metastore: &Metastore) -> Result<Plan, Vec<Problem>> {
     match definition {
         QueryDefinition::Copy(copy) => plan_copy(copy, metastore).map(Plan::Copy),
-        QueryDefinition::Select(select) => {
-            let problems = validate_select(select, metastore);
-            if problems.is_empty() {
-                Ok(Plan::Select)
-            } else {
-                Err(problems)
-            }
-        }
+        QueryDefinition::Select(select) => plan_select(select, metastore).map(Plan::Select),
     }
 }
 
@@ -96,6 +97,45 @@ fn plan_copy(copy: &CopyQuery, metastore: &Metastore) -> Result<CopyPlan, Vec<Pr
         file_name,
         file_path,
     })
+}
+
+fn plan_select(select: &SelectQuery, metastore: &Metastore) -> Result<SelectPlan, Vec<Problem>> {
+    let problems = validate_select(select, metastore);
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let mut columns = Vec::with_capacity(select.column_clauses.len());
+    let table_name =
+        if let Some(ColumnExpression::ColumnReference(expr)) = &select.column_clauses.first() {
+            expr.table_name.clone().unwrap()
+        } else {
+            // validation ensures each column expression has a valid table name
+            unreachable!()
+        };
+    let table_meta = metastore.find_table_by_name(&table_name).unwrap();
+    for expression in &select.column_clauses {
+        match expression {
+            ColumnExpression::ColumnReference(expr) => {
+                let position = table_meta
+                    .schema
+                    .columns
+                    .iter()
+                    .position(|c| c.name == expr.column_name)
+                    .expect("column must exist after validation");
+                columns.push(position);
+            }
+            // unreachable after validation
+            _ => {}
+        }
+    }
+
+    let files = table_meta
+        .files
+        .iter()
+        .map(|f| metastore.file_path(f))
+        .collect();
+
+    Ok(SelectPlan { files, columns })
 }
 
 /// COPY
@@ -329,5 +369,27 @@ mod tests {
             panic!("expected COPY plan");
         }
         assert!(plan(&copy("nope", None), &m).is_err());
+    }
+
+    #[test]
+    fn plan_select() {
+        let (_dir, mut m) = metastore();
+        let query = select(vec![col("people", "name"), col("people", "id")]);
+        if let Plan::Select(select_plan) =
+            plan(&QueryDefinition::Select(query.clone()), &m).unwrap()
+        {
+            assert_eq!(select_plan.columns, vec![1, 0]);
+            assert!(select_plan.files.is_empty());
+        } else {
+            panic!("expected SELECT plan");
+        }
+
+        let id = m.find_table_by_name("people").unwrap().id.clone();
+        assert!(m.add_file(&id, "a.klk".into()).unwrap());
+        if let Plan::Select(select_plan) = plan(&QueryDefinition::Select(query), &m).unwrap() {
+            assert_eq!(select_plan.files, vec![m.file_path("a.klk")]);
+        } else {
+            panic!("expected SELECT plan");
+        }
     }
 }
