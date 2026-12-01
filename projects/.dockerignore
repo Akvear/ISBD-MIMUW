@@ -1,0 +1,9 @@
+# Used by `docker build -f proj3/Dockerfile`
+# The context is `projects/`:
+*
+!proj2/Cargo.toml
+!proj2/Cargo.lock
+!proj2/src
+!proj3/Cargo.toml
+!proj3/Cargo.lock
+!proj3/src
