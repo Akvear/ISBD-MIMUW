@@ -3,4 +3,3 @@
 **/.code
 **/target/
 **/.vscode/
-*.lock
