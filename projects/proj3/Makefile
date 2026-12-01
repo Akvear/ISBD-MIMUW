@@ -10,7 +10,7 @@ all:
 	cargo build --release
 
 test:
-	cargo test
+	cargo test --bins
 
 clean:
 	cargo clean
