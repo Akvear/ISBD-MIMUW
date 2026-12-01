@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,8 +91,9 @@ pub struct Metastore {
 impl Metastore {
     pub fn new(data_dir: PathBuf) -> Self {
         let metastore_file = data_dir.join("metastore.json");
-        if !metastore_file.exists() {
+        let tables = if !metastore_file.exists() {
             std::fs::write(&metastore_file, "{}").expect("failed to create metastore.json");
+            HashMap::new()
         } else {
             // Load the metastore from the file if exists
             let data =
@@ -104,7 +105,7 @@ impl Metastore {
                         metastore_file.display()
                     );
                 });
-            let tables = stored
+            stored
                 .into_iter()
                 .map(|(id, table)| {
                     let files = table
@@ -122,18 +123,40 @@ impl Metastore {
                     };
                     (id, meta)
                 })
-                .collect();
-            return Self {
-                tables,
-                data_dir,
-                metastore_file,
-            };
-        }
+                .collect()
+        };
 
-        Self {
-            tables: HashMap::new(),
+        let metastore = Self {
+            tables,
             data_dir,
             metastore_file,
+        };
+        metastore.remove_orphan_files();
+        metastore
+    }
+
+    /// Removes `.klk` files that no table references.
+    fn remove_orphan_files(&self) {
+        let referenced: HashSet<&str> = self
+            .tables
+            .values()
+            .flat_map(|meta| meta.files.iter().map(|f| f.name()))
+            .collect();
+        let entries = match std::fs::read_dir(&self.data_dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                eprintln!("failed to list {}: {e}", self.data_dir.display());
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.ends_with(".klk") && !referenced.contains(name) {
+                if let Err(e) = std::fs::remove_file(entry.path()) {
+                    eprintln!("failed to remove orphan file {name}: {e}");
+                }
+            }
         }
     }
 
@@ -366,6 +389,30 @@ mod tests {
         let reopened = Metastore::new(dir.path().to_path_buf());
         assert_eq!(reopened.get_table(&kept).unwrap().schema, schema);
         assert!(reopened.get_table(&dropped).is_none());
+    }
+
+    #[test]
+    fn reopen_removes_orphan_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut metastore = Metastore::new(dir.path().to_path_buf());
+        let id = metastore
+            .create_table(TableSchema {
+                name: "test".to_string(),
+                columns: vec![Column {
+                    name: "col".to_string(),
+                    ty: LogicalColumnType::Int64,
+                }],
+            })
+            .unwrap();
+        std::fs::write(dir.path().join("kept.klk"), "").unwrap();
+        metastore.add_file(&id, "kept.klk".to_string()).unwrap();
+        std::fs::write(dir.path().join("orphan.klk"), "").unwrap();
+        drop(metastore);
+
+        Metastore::new(dir.path().to_path_buf());
+        assert!(dir.path().join("kept.klk").exists());
+        assert!(!dir.path().join("orphan.klk").exists());
+        assert!(dir.path().join("metastore.json").exists());
     }
 
     #[test]
