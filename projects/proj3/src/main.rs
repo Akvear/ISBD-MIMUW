@@ -32,6 +32,28 @@ async fn main() {
     println!("data directory: {data_dir}");
 
     axum::serve(listener, api::router(data_path))
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("server failed");
+    println!("server stopped");
+}
+
+/// Resolves on Ctrl+C (SIGINT) or SIGTERM (`docker stop`).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to listen for Ctrl+C");
+    };
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to listen for SIGTERM")
+            .recv()
+            .await;
+    };
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    println!("shutdown signal received");
 }
